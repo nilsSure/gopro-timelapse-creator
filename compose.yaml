@@ -1,0 +1,32 @@
+services:
+  processor:
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+    image: timelapse-processor:1.0
+
+    gpus: all
+
+    environment:
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: compute,video,utility
+      PYTHONUNBUFFERED: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+
+    volumes:
+      - ../originals:/input:ro
+      - ../metadata:/metadata
+      - ../output:/output
+      - ../previews:/previews
+      - .:/workspace
+
+    working_dir: /workspace
+
+    cpus: 12
+    mem_limit: 20g
+    shm_size: 2g
+
+    stdin_open: true
+    tty: true
+    init: true
