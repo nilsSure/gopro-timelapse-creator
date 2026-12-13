@@ -1,0 +1,66 @@
+paths:
+  input: /input
+  db: /metadata/timelapse.db
+  output: /output/final
+  previews: /previews
+scan:
+  batch: 250
+group:
+  fps: 30
+  manifest: /metadata/sequences.json
+contact-sheets:
+  samples: 12
+  columns: 4
+  size: 480
+  quality: 90
+  boundary: 4
+review: {}
+merge:
+  fps: 30
+  backup: /metadata/timelapse-before-merge.db
+dates:
+  max-gap-hours: 12
+analyze:
+  workers: 12
+  batch: 250
+  width: 800
+  height: 600
+exposure:
+  window: 21
+  strength: 0.6
+  max-ev: 0.5
+render:
+  preview:
+    resolution: 1440x1080
+    aspect: pad
+    codec: h264_nvenc
+    bit-depth: 8
+    cq: 23
+    preset: p4
+    speed: '3.75'
+    fps: 30
+    capture-interval: '0.5'
+    workers: 6
+    exposure: true
+    color: true
+    saturation: 1.08
+    contrast: 1.05
+    shadows: 0.0
+    highlights: 0.0
+  final:
+    resolution: 3840x2160
+    aspect: pad
+    codec: hevc_nvenc
+    bit-depth: 10
+    cq: 12
+    preset: p7
+    speed: '3.75'
+    fps: 30
+    capture-interval: '0.5'
+    workers: 6
+    exposure: true
+    color: true
+    saturation: 1.08
+    contrast: 1.05
+    shadows: 0.0
+    highlights: 0.0

@@ -27,6 +27,25 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
+# AI inference environment
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3-venv \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN python3 -m venv --system-site-packages /opt/venv
+
+ENV PATH="/opt/venv/bin:${PATH}"
+ENV HF_HOME=/models/huggingface
+ENV TORCH_HOME=/models/torch
+
+RUN pip install --no-cache-dir --upgrade pip
+
+RUN pip install --no-cache-dir \
+    torch torchvision \
+    --index-url https://download.pytorch.org/whl/cu128
+
+RUN pip install --no-cache-dir open_clip_torch
+
 WORKDIR /workspace
 
 CMD ["/bin/bash"]

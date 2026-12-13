@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Render indexed GoPro sequences without modifying source photographs."""
+import argparse
+import sqlite3
+import subprocess
+import os
+from pathlib import Path
+from fractions import Fraction
+from PIL import Image
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--sequence', action='append')
+    p.add_argument('--profile', choices=['preview','final'], default='preview')
+    p.add_argument('--db', type=Path, default=Path('/metadata/timelapse.db'))
+    p.add_argument('--input', type=Path, default=Path('/input'))
+    p.add_argument('--output', type=Path)
+    p.add_argument('--speed', type=Fraction)
+    p.add_argument('--fps', type=Fraction)
+    p.add_argument('--capture-interval', type=Fraction, default=Fraction(1,2))
+    p.add_argument('--resolution')
+    p.add_argument('--aspect', choices=['original','pad','crop'], default='original')
+    p.add_argument('--codec', choices=['hevc_nvenc','h264_nvenc'])
+    p.add_argument('--cq', type=int)
+    p.add_argument('--preset', choices=['p1','p2','p3','p4','p5','p6','p7'])
+    p.add_argument('--bit-depth', type=int, choices=[8,10])
+    p.add_argument('--frame-policy', choices=['preserve'], default='preserve')
+    p.add_argument('--dry-run', action='store_true')
+    p.add_argument('--limit', type=int, help='Render only the first N photos for testing')
+    p.add_argument('--overwrite', action='store_true')
+    a=p.parse_args()
+    if a.limit is not None and a.limit < 1: p.error('Limit must be positive')
+    final=a.profile=='final'
+    fps=a.fps or (a.speed/a.capture_interval if a.speed else Fraction(30))
+    speed=a.speed or fps*a.capture_interval
+    if min(fps,speed,a.capture_interval)<=0: p.error('Rates must be positive')
+    if fps*a.capture_interval < speed: p.error('Speed/FPS combination would drop frames')
+    ratio=fps*a.capture_interval/speed
+    codec=a.codec or ('hevc_nvenc' if final else 'h264_nvenc')
+    depth=a.bit_depth or (10 if codec=='hevc_nvenc' and final else 8)
+    if codec=='h264_nvenc' and depth==10: p.error('Use HEVC for 10-bit on RTX 3070')
+    cq=a.cq if a.cq is not None else (16 if final else 23)
+    if not 1<=cq<=51: p.error('CQ must be 1..51')
+    preset=a.preset or ('p7' if final else 'p4')
+    resolution=a.resolution or ('original' if final else '1440x1080')
+    out=a.output or Path('/output' if final else '/previews/videos')
+    with sqlite3.connect(a.db.resolve().as_uri()+'?mode=ro',uri=True) as db:
+        seqs=db.execute('SELECT logical_id,filename FROM logical_sequences ORDER BY logical_id').fetchall()
+        if a.sequence:
+            missing=set(a.sequence)-{s[0] for s in seqs}
+            if missing: p.error(f'Unknown sequences: {sorted(missing)}')
+            seqs=[s for s in seqs if s[0] in a.sequence]
+        for sid,name in seqs:
+            paths=[a.input/r[0] for r in db.execute('SELECT path FROM logical_sequence_frames WHERE logical_id=? ORDER BY frame_index',(sid,))]
+            if a.limit is not None: paths=paths[:a.limit]
+            if not paths: raise RuntimeError(f'{sid}: no frames')
+            with Image.open(paths[0]) as im: sw,sh=im.size
+            w,h=(sw,sh) if resolution=='original' else map(int,resolution.lower().split('x'))
+            if min(w,h)<=0 or w%2 or h%2: p.error('Resolution must have positive even dimensions')
+            if a.aspect=='original' and w*sh!=h*sw: p.error('Aspect mismatch: select pad or crop')
+            dest=out/Path(name).name
+            if a.limit is not None: dest=dest.with_name(dest.stem+f'.test-{a.limit}.mp4')
+            count=(len(paths)*ratio.numerator+ratio.denominator-1)//ratio.denominator
+            print(f'{sid}: {len(paths)} photos -> {count} frames, {float(count/fps):.3f}s, {w}x{h}, {fps} fps, {speed}x, {codec}, CQ {cq}, {depth}-bit -> {dest}',flush=True)
+            if a.dry_run: continue
+            if dest.exists() and not a.overwrite: raise FileExistsError(dest)
+            out.mkdir(parents=True,exist_ok=True)
+            tmp=dest.with_name(dest.stem+'.partial.mp4')
+            vf=f'scale={w}:{h}:flags=lanczos:in_range=full:out_range=limited'
+            if a.aspect=='pad': vf=f'scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos:in_range=full:out_range=limited,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2'
+            if a.aspect=='crop': vf=f'scale={w}:{h}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=lanczos:in_range=full:out_range=limited,crop={w}:{h}'
+            cmd=['ffmpeg','-hide_banner','-loglevel','warning','-nostdin','-y','-f','rawvideo','-pixel_format','rgb24','-video_size',f'{sw}x{sh}','-framerate',str(fps),'-i','pipe:0','-an','-vf',vf+',setsar=1','-fps_mode','passthrough','-c:v',codec,'-preset',preset,'-rc','vbr','-cq',str(cq),'-b:v','0','-pix_fmt','p010le' if depth==10 else 'yuv420p','-color_range','tv','-movflags','+faststart']
+            if codec=='hevc_nvenc': cmd+=['-tag:v','hvc1']
+            cmd+=[str(tmp)]
+            proc=subprocess.Popen(cmd,stdin=subprocess.PIPE)
+            try:
+                for i,path in enumerate(paths):
+                    # Ceil cumulative boundaries: at least one output frame per source.
+                    ceil=lambda x:(x.numerator+x.denominator-1)//x.denominator
+                    repeats=ceil((i+1)*ratio)-ceil(i*ratio)
+                    with Image.open(path) as im:
+                        if im.size!=(sw,sh): raise ValueError(f'Mixed source dimensions: {path}')
+                        data=im.convert('RGB').tobytes()
+                    for _ in range(repeats): proc.stdin.write(data)
+                    if (i+1)%100==0: print(f'  {i+1}/{len(paths)}',flush=True)
+                proc.stdin.close()
+                if proc.wait()!=0: raise RuntimeError('FFmpeg failed')
+                actual=subprocess.check_output(['ffprobe','-v','error','-select_streams','v:0','-show_entries','stream=nb_frames','-of','default=nw=1:nk=1',str(tmp)],text=True).strip()
+                if actual!=str(count): raise RuntimeError(f'Frame count mismatch: {actual} != {count}')
+                if dest.exists() and not a.overwrite: raise FileExistsError(dest)
+                os.replace(tmp,dest)
+                print(f'Completed: {dest}',flush=True)
+            except BaseException:
+                if proc.poll() is None: proc.kill()
+                proc.wait()
+                tmp.unlink(missing_ok=True)
+                raise
+
+if __name__=='__main__': main()

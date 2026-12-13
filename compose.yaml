@@ -20,6 +20,7 @@ services:
       - ../output:/output
       - ../previews:/previews
       - .:/workspace
+      - model-cache:/models
 
     working_dir: /workspace
 
@@ -30,3 +31,6 @@ services:
     stdin_open: true
     tty: true
     init: true
+volumes:
+  model-cache:
+    name: timelapse-model-cache
